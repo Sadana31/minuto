@@ -1,126 +1,258 @@
-# Minuto
+# 🌱 Minuto
 
-Upload a syllabus PDF. Minuto finds the high-coverage topics, spreads them across your days, and teaches them in short, in-depth lessons (explanations, flashcards, 3 quiz questions and a written question), and brings them back with multiple-choice recall.
+**Learn a little. Remember a lot.**
 
-    React (localhost:5173) -> Cognito (sign in) -> API Gateway -> Lambda -> DynamoDB
-    PDF -> S3 -> Step Functions: extract (Textract or Bedrock) -> analyse (Bedrock) -> prioritise and save
+Minuto turns your course syllabus into a short, friendly daily study habit. Upload a syllabus PDF, and Minuto finds the topics that matter most, teaches them in bite-sized lessons, and brings them back with quick multiple-choice recall right before you would forget them. Quizzes, flashcards, read-aloud lessons, streaks, levels and mini-games keep it fun.
 
-## 0. Try the screens first (no AWS needed)
+---
 
-Install Node.js 22 or newer, then:
+## 📖 Contents
 
-    cd frontend
-    npm install
-    npm run demo        # http://localhost:5173, sample data only (any email/password; codes are 123456)
-    npm test            # smoke test of the whole demo app
+- [What is Minuto?](#-what-is-minuto)
+- [Who it helps](#-who-it-helps)
+- [Features](#-features)
+- [How it works](#-how-it-works)
+- [Tech stack](#-tech-stack)
+- [Project structure](#-project-structure)
+- [Backend functions](#-backend-functions)
+- [Download and run](#-download-and-run)
+- [Deploying the frontend (Vercel)](#-deploying-the-frontend-vercel)
+- [Costs and limits](#-costs-and-limits)
+- [Testing](#-testing)
 
-## 1. Create your AWS account
+---
 
-1. Sign up at https://aws.amazon.com/free and choose the **Free plan**. New customers get $100 in credits, and can earn up to $100 more. It lasts 6 months or until the credits run out. There is no separate student requirement. If you have had an AWS account before, you are not eligible.
-2. Turn on **MFA** for the root user (account menu > Security credentials).
-3. **Billing and Cost Management > Budgets > Create budget**: use the zero-spend template, or a $5 monthly budget, with your email. Credits can hide spend, so also check the credit balance on the Billing home page.
-4. Set the console region to **US East (N. Virginia), us-east-1**.
-5. Open **Amazon Bedrock > Playground**, pick **Nova Lite** and send "hello". If this fails, fix it before deploying (new accounts can have restricted quotas; open a support case).
+## 💡 What is Minuto?
 
-## 2. Install the tools
+Most students study in long, stressful bursts and forget most of it a week later. Minuto does the opposite:
 
-| Tool | macOS | Windows |
+1. **You upload a syllabus.** Minuto reads it and works out which topics carry the most weight.
+2. **You get a small plan each day.** One lesson at a time, no overwhelm.
+3. **Each lesson teaches properly.** Clear explanations, an example, an analogy, common mistakes, flashcards and a short quiz.
+4. **Minuto brings topics back at the right time.** Spaced multiple-choice recall (after 1, 3, 7 and 14 days) moves what you learned into long-term memory.
+5. **Progress feels like a game.** XP, levels, streaks, badges and an Arcade keep you coming back.
+
+## 🎯 Who it helps
+
+- **School and university students** preparing for exams with a syllabus in hand
+- **Self-learners** who want a structured plan and regular revision
+- **Busy people** who can only spare a few minutes a day
+- **Students who struggle to stay consistent**, since streaks, levels and games reward showing up
+- **Anyone who prefers listening**, because every lesson can be read aloud
+
+## ✨ Features
+
+| Area | What you get |
+|---|---|
+| **Smart plan** | Upload a PDF syllabus. Topics are ranked by importance and spread across your days, with your exam date in mind. |
+| **In-depth lessons** | Overview, sections, key points, worked example, analogy, common mistakes, fun fact and summary. No timers. |
+| **Quizzes** | 3 multiple-choice questions and 1 written question per lesson. The written answer is graded by AI. |
+| **Flashcards** | Flip cards with "Got it" and "Again", shuffle, and replay the ones you missed. |
+| **Text to speech** | Listen to a whole lesson, a single section or a flashcard, with your choice of voice and speed. |
+| **Recall** | A list of every completed lesson, with an MCQ quiz for each. Due lessons are highlighted. |
+| **30-second blitz** | A timed quick-fire round with questions from everything you have learned. |
+| **Arcade** | Daily spin wheel, Memory Match (built from your own flashcards) and the blitz. |
+| **Rewards** | XP, levels with titles, daily streak, best streak and unlockable badges. |
+| **Themes** | 7 themes plus a custom accent colour, text size, reduced motion and sound options. |
+| **Accounts** | Sign up, email confirmation, sign in and **forgot password**. |
+| **Usage meter** | See uploads left today and AI usage in Settings. |
+| **No duplicates** | Subject names are checked ignoring case and extra spaces. |
+
+## ⚙️ How it works
+
+```
+ React app ──► Cognito (sign in)
+     │
+     ▼
+ API Gateway ──► Lambda ──► DynamoDB
+                    │
+                    └──► Bedrock (writes lessons, grades answers)
+
+ Syllabus PDF ──► S3 ──► Step Functions:
+        extract text (Textract or Bedrock) ► analyse topics (Bedrock) ► rank and save
+```
+
+- A lesson is **written once per topic** and then reused, so studying is cheap.
+- MCQ answers are **checked on the server**, so the correct answer is never sent to the browser early.
+- Quizzes, flashcards, games and the daily spin make **no AI calls**. Only the written-answer check does.
+
+## 🧰 Tech stack
+
+**Frontend**
+- React 19 and TypeScript
+- Vite
+- Tailwind CSS v4 (theming through CSS variables)
+- React Router
+- lucide-react icons
+- Browser Speech Synthesis for text to speech
+- Vitest, jsdom and Testing Library for the smoke test
+
+**Backend (AWS serverless)**
+- AWS Lambda (Node.js, TypeScript, bundled with esbuild)
+- Amazon API Gateway (HTTP API)
+- Amazon DynamoDB (single table)
+- Amazon Cognito (authentication)
+- Amazon Bedrock, Nova Lite (lesson writing and grading)
+- Amazon S3 (uploaded PDFs and extracted text)
+- Amazon Textract (optional PDF text extraction)
+- AWS Step Functions (syllabus pipeline)
+- AWS SAM (infrastructure as code)
+
+## 🗂️ Project structure
+
+```
+minuto/
+├── frontend/            React app (Vite)
+│   └── src/
+│       ├── pages/       Today, Subjects, Session, Recall, Arcade, Rewards, Settings, Login
+│       ├── components/  Mcq, Flashcards, Blitz, SpinWheel, MemoryMatch, Confetti, Mascot...
+│       ├── services/    api, auth, demo data, speech, settings, sound effects
+│       └── context/     Auth and Settings providers
+├── backend/
+│   ├── functions/       One folder per Lambda (see below)
+│   ├── shared/          Bedrock, DynamoDB, quiz, rewards, validation helpers
+│   └── tests/           Unit tests
+├── infrastructure/      template.yaml (SAM) and samconfig.toml
+├── AWS_USAGE.md         Where each AWS service is used in the code
+└── README.md
+```
+
+## 🔧 Backend functions
+
+| Function | Routes | What it does |
 |---|---|---|
-| AWS CLI (2.32.0 or newer) | `brew install awscli` | `winget install Amazon.AWSCLI` |
-| AWS SAM CLI | `brew install aws-sam-cli` | `winget install Amazon.SAM-CLI` |
-| esbuild (used by `sam build`) | `npm install -g esbuild` | same |
+| `subjects` | `POST /subjects`, `GET /subjects`, `GET /subjects/{id}/topics` | Creates subjects (rejects duplicate names) and lists subjects and their topics. |
+| `syllabus-upload` | `POST /uploads`, `POST /syllabus/process`, `GET /syllabus/{id}/status` | Issues a signed S3 upload link, enforces the daily upload limit and starts the pipeline. |
+| `document-extraction` | Step Functions | Extracts text from the PDF with Textract or Bedrock. |
+| `syllabus-analysis` | Step Functions | Uses Bedrock to find topics, modules and prerequisites. |
+| `topic-prioritization` | Step Functions | Ranks topics by importance and saves them to DynamoDB. |
+| `daily-scheduler` | `GET /daily-plan` | Builds today's plan and counts lessons due for recall. |
+| `learning-session` | `POST /sessions/start`, `POST /sessions/mcq`, `POST /sessions/complete` | Generates and caches the lesson, checks each MCQ, and awards XP when a lesson is finished. |
+| `active-recall` | `GET /recall/lessons`, `POST /recall/quiz/start`, `POST /recall/quiz/submit`, `POST /recall/submit`, `POST /recall/blitz/start`, `POST /recall/blitz/submit` | Lists completed lessons, grades MCQ recall quizzes, grades written answers with AI and runs the 30-second blitz. |
+| `rewards` | `GET /progress`, `GET /rewards`, `GET /usage`, `GET /games/status`, `GET /games/pairs`, `POST /games/match/reward`, `POST /games/spin` | Progress, XP, streaks, badges, usage counters, and the Arcade games. |
 
-Linux: follow the AWS install pages for both CLIs.
+## 🚀 Download and run
 
-## 3. Connect your AWS credentials
+### 0. Requirements
 
-Never paste keys into the code, `.env`, GitHub or a chat. The frontend needs no AWS keys at all.
+- [Node.js](https://nodejs.org) 22 or newer
+- Git (or just download the project as a ZIP)
+- *Only for the real backend:* an AWS account, the [AWS CLI](https://aws.amazon.com/cli/) (2.32+), the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) and `esbuild` (`npm install -g esbuild`)
 
-**Recommended: browser sign-in (temporary credentials)**
+### 1. Get the code
 
-    aws login                 # choose region us-east-1, finish in the browser
-    aws sts get-caller-identity
+```bash
+git clone <your-repo-url> minuto
+cd minuto
+```
 
-If you sign in as an IAM user rather than root, attach the `SignInLocalDevelopmentAccess` policy to it. A session lasts up to 12 hours; run `aws login` again afterwards.
+Or unzip the project and open the `minuto` folder.
 
-If `sam deploy` says it cannot find credentials, add this to `~/.aws/config` (Windows: `%USERPROFILE%\.aws\config`):
+### 2. Try it instantly with demo mode (no AWS needed)
 
-    [profile minuto]
-    credential_process = aws configure export-credentials --profile default --format process
-    region = us-east-1
+```bash
+cd frontend
+npm install
+npm run demo
+```
 
-then add `--profile minuto` to the `sam` commands.
+Open **http://localhost:5173**. Any email and password works, and every confirmation code is `123456`. Demo mode uses sample data kept in the browser, so you can try lessons, recall, the Arcade and Settings. Refreshing resets it.
 
-**Fallback: access keys.** In IAM, create a user for development (not root), give it deploy permissions (`AdministratorAccess` is the simple choice for a personal learning account), create an access key, and run `aws configure`. Delete the key when the hackathon ends.
+### 3. Run it for real (with AWS)
 
-## 4. Deploy the backend
+**a) Set up AWS.** Create an account at <https://aws.amazon.com/free>, turn on MFA, create a budget alert, set the region to `us-east-1`, then open **Amazon Bedrock → Playground**, pick **Nova Lite** and send "hello" to confirm access.
 
-    cd backend
-    npm install
-    npm test
-    npm run typecheck
-    cd ../infrastructure
-    sam build
-    sam deploy           # review the change list, answer y
+**b) Sign in from your terminal.**
 
-Copy the three **Outputs** (ApiUrl, UserPoolClientId, Region).
+```bash
+aws login
+aws sts get-caller-identity
+```
 
-## 5. Connect the frontend
+Never put AWS keys in the code, in `.env` files or on GitHub.
 
-    cd ../frontend
-    cp .env.example .env.local     # Windows: copy .env.example .env.local
+**c) Deploy the backend.**
 
-Put the outputs into `.env.local`:
+```bash
+cd backend
+npm install
+npm test
+cd ../infrastructure
+sam build
+sam deploy
+```
 
-    VITE_API_URL=<ApiUrl>
-    VITE_COGNITO_CLIENT_ID=<UserPoolClientId>
-    VITE_AWS_REGION=<Region>
+When it finishes, copy the three outputs: **ApiUrl**, **UserPoolClientId** and **Region**.
 
-Then `npm run dev`. Create an account, enter the emailed code, add a subject, and upload a small PDF (start with 5 to 10 pages).
+**d) Connect the frontend.**
 
-## Textract and the free plan
+```bash
+cd ../frontend
+cp .env.example .env.local        # Windows: copy .env.example .env.local
+```
 
-AWS's service list for its new sign-up experience puts **Textract on the Paid plan only**. So `ExtractionMode` defaults to `auto`: Textract is tried first, and if your account cannot use it, Bedrock reads the PDF directly. That path is limited to **4.5 MB** per PDF. You can force either:
+Fill in `.env.local`:
 
-    sam deploy --parameter-overrides ExtractionMode=bedrock
+```
+VITE_API_URL=<ApiUrl>
+VITE_COGNITO_CLIENT_ID=<UserPoolClientId>
+VITE_AWS_REGION=<Region>
+```
 
-## Useful settings
+**e) Start the app.**
 
-- `DailyUploadLimit=10` changes how many syllabus PDFs one user can analyse per day (default 5).
-- `ModelId` changes the Bedrock model (default `amazon.nova-lite-v1:0`, called inside us-east-1). Other regions or models may need an inference profile ID.
+```bash
+npm install
+npm run dev
+```
 
-## Cost guards built in
+Open **http://localhost:5173**, create an account, enter the code from your email, add a subject and upload a small syllabus PDF (5 to 10 pages is a good start).
 
-5 documents per user per day (`DailyUploadLimit`), a document length cap, lessons generated once and cached, API throttling, uploads deleted after 30 days. Anyone who can reach your API can sign up, so delete the stack when you are done.
+### Useful commands
 
-## If something fails
+| Command | Where | What it does |
+|---|---|---|
+| `npm run dev` | `frontend` | Run the app against your deployed backend |
+| `npm run demo` | `frontend` | Run the app with sample data only |
+| `npm run build` | `frontend` | Type-check and build for production |
+| `npm test` | `frontend` / `backend` | Run the tests |
+| `sam build && sam deploy` | `infrastructure` | Deploy or update the backend |
 
-- Upload shows "Failed": Step Functions console > the Minuto state machine > the execution.
-- API error: CloudWatch > Log groups > `/aws/lambda/minuto-...`.
-- CORS error: open the app at exactly `http://localhost:5173`.
+## ▲ Deploying the frontend (Vercel)
 
-## Delete everything
+The frontend can be hosted on Vercel. The backend stays on AWS.
 
-Empty the S3 bucket in the console (its name starts with `minuto-bucket`), then `sam delete` from `infrastructure/`.
+1. Deploy the backend first (step 3 above).
+2. In Vercel, import the repo and set:
+   - **Root directory:** `frontend`
+   - **Build command:** `npm run build`
+   - **Output directory:** `dist`
+3. Add the environment variables `VITE_API_URL`, `VITE_COGNITO_CLIENT_ID` and `VITE_AWS_REGION` in Vercel (`.env.local` is not uploaded).
+4. Add `frontend/vercel.json` so page refreshes work:
+   ```json
+   { "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }] }
+   ```
+5. Redeploy the backend once with your Vercel address so the browser is allowed to call it:
+   ```bash
+   sam deploy --parameter-overrides FrontendOrigin=https://your-app.vercel.app
+   ```
 
-## Design notes and what is not built
+## 💰 Costs and limits
 
-- Priority is `0.30C + 0.25B + 0.20D + 0.15E + 0.10R`. Without past exam questions, E is dropped and the other weights are rescaled.
-- Recall falls on days 1, 3, 7 and 14. A weak answer repeats or restarts the ladder.
-- One DynamoDB table; recall fields live on the topic item.
-- Not built: EventBridge and SNS reminders (due reviews are worked out when you open the app), Amplify hosting, and a separate auth Lambda (Cognito handles auth).
+- Each user can analyse **5 syllabus PDFs per day** by default. Change it with `sam deploy --parameter-overrides DailyUploadLimit=10`.
+- Check usage in the app under **Settings → Usage and limits**.
+- Check your real AWS limits in the console: **Billing → Credits**, **Service Quotas → Amazon Bedrock**, and **CloudWatch → Metrics → Bedrock**.
+- Set a **Budget** alert in AWS Billing so spend never surprises you.
 
-## What is in the app
+See [`AWS_USAGE.md`](AWS_USAGE.md) for exactly where each AWS service is used in the code.
 
-- **Lessons:** warm-up, in-depth explanation (sections, key points, example, analogy, common mistakes), flashcards, 3 MCQs and one written question. No timers. Read any lesson aloud with text to speech (browser voices, free).
-- **Recall:** lists every completed lesson. Each has an MCQ quiz that moves its review schedule (days 1, 3, 7, 14). "Recall for 30 seconds" is a timed quick-fire round across all lessons.
-- **Arcade:** Daily spin, Memory Match (built from your flashcards) and the 30-second blitz. XP from games never changes your streak.
-- **Settings:** 7 themes plus a custom accent colour, text size, reduced motion, sound effects, voice and speed, usage and limits.
-- **Account:** sign up, confirm, sign in, **forgot password** (Cognito emails a code).
-- **No duplicate subjects:** names are compared ignoring case and extra spaces, in the browser and on the server.
+## 🧪 Testing
 
-Lessons created before this version have no quiz, so they are rewritten (once) the next time you open them, and then appear in Recall.
+```bash
+cd backend && npm test        # unit tests for validation, quizzes, XP and scheduling
+cd frontend && npm test       # smoke test of the whole demo app
+```
 
-See `AWS_USAGE.md` for where each AWS service is used in the code and how to check your limits.
+---
 
-After pulling these changes run `sam build && sam deploy` again: there are new API routes, a new `DailyUploadLimit` parameter, and `MinSessionSeconds` is gone.
+Made for learners who would rather study a little every day than a lot the night before. 🌱
