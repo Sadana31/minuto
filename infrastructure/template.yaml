@@ -1,0 +1,439 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Minuto - syllabus intelligence and daily active recall
+
+Parameters:
+  FrontendOrigin: { Type: String, Default: 'http://localhost:5173' }
+  ModelId: { Type: String, Default: 'amazon.nova-lite-v1:0' }
+  ExtractionMode: { Type: String, Default: auto, AllowedValues: [auto, textract, bedrock] }
+  DailyUploadLimit: { Type: Number, Default: 5, Description: Documents one user may analyse per day (cost guard) }
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+        DAILY_UPLOAD_LIMIT: !Ref DailyUploadLimit
+
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PROVISIONED
+      ProvisionedThroughput: { ReadCapacityUnits: 10, WriteCapacityUnits: 10 }
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-documents, Status: Enabled, ExpirationInDays: 30 }
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref FrontendOrigin]
+            AllowedMethods: [PUT]
+            AllowedHeaders: ['*']
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - { Name: verified_email, Priority: 1 }
+      Policies:
+        PasswordPolicy: { MinimumLength: 8, RequireLowercase: true, RequireNumbers: true, RequireUppercase: false, RequireSymbols: false }
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref FrontendOrigin]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [authorization, content-type]
+      DefaultRouteSettings: { ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20 }
+      Auth:
+        DefaultAuthorizer: Cognito
+        Authorizers:
+          Cognito:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+              audience: [!Ref UserPoolClient]
+
+  SubjectsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 29
+      MemorySize: 256
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+      Events:
+        R0:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/subjects' }
+        R1:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/subjects' }
+        R2:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/subjects/{id}/topics' }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/subjects/index.ts]
+
+  UploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 29
+      MemorySize: 256
+      Environment:
+        Variables:
+          BUCKET: !Ref Bucket
+          STATE_MACHINE_ARN: !Ref Pipeline
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub '${Bucket.Arn}/uploads/*'
+        - StepFunctionsExecutionPolicy: { StateMachineName: !GetAtt Pipeline.Name }
+      Events:
+        R0:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/uploads' }
+        R1:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/syllabus/process' }
+        R2:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/syllabus/{id}/status' }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/syllabus-upload/index.ts]
+
+  ExtractionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 120
+      MemorySize: 512
+      Environment:
+        Variables:
+          BUCKET: !Ref Bucket
+          EXTRACTION_MODE: !Ref ExtractionMode
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub '${Bucket.Arn}/uploads/*'
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject]
+              Resource: !Sub '${Bucket.Arn}/extracted/*'
+        - Statement:
+            - Effect: Allow
+              Action: [textract:StartDocumentAnalysis, textract:GetDocumentAnalysis]
+              Resource: '*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/document-extraction/index.ts]
+
+  AnalysisFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 600
+      MemorySize: 1024
+      Environment:
+        Variables:
+          BUCKET: !Ref Bucket
+          MODEL_ID: !Ref ModelId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub '${Bucket.Arn}/*'
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject]
+              Resource: !Sub '${Bucket.Arn}/analysis/*'
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+                - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/syllabus-analysis/index.ts]
+
+  PrioritizationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 120
+      MemorySize: 512
+      Environment:
+        Variables:
+          BUCKET: !Ref Bucket
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub '${Bucket.Arn}/analysis/*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/topic-prioritization/index.ts]
+
+  DailyPlanFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 29
+      MemorySize: 256
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+      Events:
+        R0:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/daily-plan' }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/daily-scheduler/index.ts]
+
+  SessionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 29
+      MemorySize: 256
+      Environment:
+        Variables:
+          MODEL_ID: !Ref ModelId
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+                - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
+      Events:
+        R0:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/sessions/start' }
+        R1:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/sessions/mcq' }
+        R2:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/sessions/complete' }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/learning-session/index.ts]
+
+  RecallFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 29
+      MemorySize: 256
+      Environment:
+        Variables:
+          MODEL_ID: !Ref ModelId
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+                - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
+      Events:
+        R0:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/recall/lessons' }
+        R1:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/recall/quiz/start' }
+        R2:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/recall/quiz/submit' }
+        R3:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/recall/submit' }
+        R4:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/recall/blitz/start' }
+        R5:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/recall/blitz/submit' }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/active-recall/index.ts]
+
+  RewardsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: index.handler
+      Timeout: 29
+      MemorySize: 256
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+      Events:
+        R0:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/progress' }
+        R1:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/rewards' }
+        R2:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/usage' }
+        R3:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/games/status' }
+        R4:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: '/games/pairs' }
+        R5:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/games/match/reward' }
+        R6:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: '/games/spin' }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Minify: false
+        EntryPoints: [functions/rewards/index.ts]
+
+  PipelineLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { RetentionInDays: 14 }
+
+  Pipeline:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Policies:
+        - LambdaInvokePolicy: { FunctionName: !Ref ExtractionFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref AnalysisFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref PrioritizationFunction }
+        - CloudWatchLogsFullAccess
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt PipelineLogs.Arn }
+      Definition:
+        StartAt: StartExtraction
+        States:
+          StartExtraction:
+            Type: Task
+            Resource: !GetAtt ExtractionFunction.Arn
+            Parameters:
+              action: start
+              userId.$: $.userId
+              uploadId.$: $.uploadId
+              subjectId.$: $.subjectId
+              key.$: $.key
+              examNotes.$: $.examNotes
+            Catch:
+              - { ErrorEquals: [States.ALL], ResultPath: $.error, Next: RecordFailure }
+            Next: Extracted
+          Extracted:
+            Type: Choice
+            Choices:
+              - { Variable: $.done, BooleanEquals: true, Next: Analyse }
+            Default: Wait
+          Wait: { Type: Wait, Seconds: 10, Next: CheckExtraction }
+          CheckExtraction:
+            Type: Task
+            Resource: !GetAtt ExtractionFunction.Arn
+            Catch:
+              - { ErrorEquals: [States.ALL], ResultPath: $.error, Next: RecordFailure }
+            Next: Extracted
+          Analyse:
+            Type: Task
+            Resource: !GetAtt AnalysisFunction.Arn
+            Catch:
+              - { ErrorEquals: [States.ALL], ResultPath: $.error, Next: RecordFailure }
+            Next: PrioritiseAndSave
+          PrioritiseAndSave:
+            Type: Task
+            Resource: !GetAtt PrioritizationFunction.Arn
+            Catch:
+              - { ErrorEquals: [States.ALL], ResultPath: $.error, Next: RecordFailure }
+            End: true
+          RecordFailure:
+            Type: Task
+            Resource: !GetAtt PrioritizationFunction.Arn
+            End: true
+
+Outputs:
+  ApiUrl: { Value: !GetAtt Api.ApiEndpoint }
+  UserPoolClientId: { Value: !Ref UserPoolClient }
+  Region: { Value: !Ref AWS::Region }
